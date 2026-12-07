@@ -1,0 +1,97 @@
+# Example config for run_pipeline.py.
+#
+#   cp config.example.yaml config.yaml      # then edit config.yaml
+#
+# config.yaml is git-ignored. Every value below is a placeholder: replace the
+# URLs with your own. Do NOT put tokens or passwords in this file; see
+# "upload.auth" for how credentials are passed through the environment.
+
+# ── Where frames come from ──────────────────────────────────────────────────
+source:
+  # HTTP URL on which the robot already serves its camera. Either
+  #   - an MJPEG stream  (Content-Type: multipart/x-mixed-replace), or
+  #   - a snapshot URL   (returns a single JPEG per request).
+  url: "http://ROBOT_IP:8003/stream/head_color"
+
+  # auto     : decide from the response's Content-Type (recommended)
+  # stream   : require an MJPEG stream
+  # snapshot : request the URL once per interval and expect one JPEG
+  mode: auto
+
+  # Seconds to wait for a connection, and for new data on an open stream,
+  # before reconnecting. While the camera is unreachable the pipeline keeps
+  # retrying (after 1s, then 2s, 4s ... up to every 30s) and resumes capturing
+  # by itself once the camera is back.
+  timeout_sec: 10
+
+# ── Which frames are kept ───────────────────────────────────────────────────
+capture:
+  # One frame is captured every interval_sec seconds. Decimals are allowed
+  # (0.5 = two frames per second).
+  interval_sec: 5.0
+
+  # Local working directory. A relative path is resolved against the directory
+  # of this config file. It holds three sub-directories:
+  #   pending/   captured, waiting to be uploaded
+  #   uploaded/  accepted by the endpoint (see upload.keep_uploaded)
+  #   failed/    rejected by the endpoint; move files back to pending/ to retry
+  output_dir: ./frames
+
+  # Files are named <filename_prefix>_<UTC time>.jpg,
+  # e.g. frame_20250131T093000_250Z.jpg
+  filename_prefix: frame
+
+# ── Where frames go ─────────────────────────────────────────────────────────
+upload:
+  # false = capture only. Frames stay in <output_dir>/pending and are uploaded
+  # the next time the pipeline runs with enabled: true.
+  enabled: true
+
+  # Endpoint that receives one image per request.
+  # Placeholders, usable in url, fields and headers:
+  #   {filename}     name of the JPEG file
+  #   {captured_at}  capture time, ISO 8601 UTC
+  url: "https://labeling.example.com/api/v1/images"
+
+  method: POST          # POST | PUT
+
+  # multipart : multipart/form-data, the image in the form field "file_field"
+  #             plus the extra form "fields" below
+  # raw       : the JPEG bytes as the request body (Content-Type: image/jpeg),
+  #             e.g. url: "https://storage.example.com/bucket/{filename}"
+  body: multipart
+  file_field: file
+
+  # Extra form fields sent with every image (multipart only).
+  fields:
+    project: my-project
+    camera: head_color
+    captured_at: "{captured_at}"
+
+  # Extra HTTP headers. Not for secrets: use "auth" below.
+  headers: {}
+
+  # Credentials. The token itself is read from the environment variable named
+  # by token_env, so it never has to be written to a file:
+  #
+  #   export UPLOAD_API_TOKEN="..."
+  #
+  # The request then carries "<header>: <scheme> <token>". Set scheme to ""
+  # to send the bare token (e.g. header: X-API-Key). Delete this whole "auth"
+  # block if the endpoint needs no authentication.
+  auth:
+    token_env: UPLOAD_API_TOKEN
+    header: Authorization
+    scheme: Bearer
+
+  # Seconds to wait for the endpoint to answer one upload.
+  timeout_sec: 30
+
+  # Network errors, timeouts and HTTP 408/425/429/5xx are retried after this
+  # many seconds; the frame stays in pending/ meanwhile. Any other non-2xx
+  # answer moves the frame to failed/.
+  retry_delay_sec: 10
+
+  # true  = move uploaded frames to <output_dir>/uploaded (disk use grows)
+  # false = delete a frame once the endpoint has accepted it
+  keep_uploaded: true

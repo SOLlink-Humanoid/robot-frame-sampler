@@ -1,0 +1,9 @@
+# Local config (real URLs) and captured data stay out of the repository.
+config.yaml
+frames/
+
+.env
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
