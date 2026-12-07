@@ -32,7 +32,7 @@ capture:
 
   # Local working directory. A relative path is resolved against the directory
   # of this config file. It holds three sub-directories:
-  #   pending/   captured, waiting to be uploaded
+  #   pending/   captured while the pipeline runs (upload happens on shutdown)
   #   uploaded/  accepted by the endpoint (see upload.keep_uploaded)
   #   failed/    rejected by the endpoint; move files back to pending/ to retry
   output_dir: ./frames
@@ -43,30 +43,45 @@ capture:
 
 # ── Where frames go ─────────────────────────────────────────────────────────
 upload:
-  # false = capture only. Frames stay in <output_dir>/pending and are uploaded
-  # the next time the pipeline runs with enabled: true.
+  # false = capture only. Frames stay in pending/ until you run again with
+  # enabled: true and stop the pipeline (then the batch is uploaded).
   enabled: true
 
-  # Endpoint that receives one image per request.
-  # Placeholders, usable in url, fields and headers:
-  #   {filename}     name of the JPEG file
-  #   {captured_at}  capture time, ISO 8601 UTC
+  # Roboflow (one image per HTTP request, shared batch name via query string):
+  #   url: "https://api.roboflow.com/dataset/YOUR_PROJECT/upload?batch={batch_id}"
+  #   delivery: sequential
+  #   auth:  token_env names ROBOFLOW_API_KEY; many setups use ?api_key= instead
+  #
+  # Generic endpoint that accepts many files in one multipart POST:
+  #   delivery: multipart_batch
+  #
+  # Placeholders for url / fields / headers (batch flush):
+  #   {batch_id}      from batch_id_template (below), same for every file
+  #   {session_start} UTC time when this pipeline run started (YYYYMMDDTHHMMSSZ)
+  #   {frame_count}   number of images in this flush
+  # Per-file only (sequential delivery):
+  #   {filename}      JPEG file name
+  #   {captured_at}   when that file was captured (ISO 8601 UTC)
   url: "https://labeling.example.com/api/v1/images"
 
   method: POST          # POST | PUT
 
-  # multipart : multipart/form-data, the image in the form field "file_field"
-  #             plus the extra form "fields" below
-  # raw       : the JPEG bytes as the request body (Content-Type: image/jpeg),
-  #             e.g. url: "https://storage.example.com/bucket/{filename}"
+  # sequential      : one HTTP request per image (Roboflow, most REST APIs)
+  # multipart_batch : one HTTP request with every pending image
+  delivery: sequential
+
+  # Name for this flush. Use {session_start} so each Ctrl+C session is its own
+  # batch. Empty string disables batch_id (placeholders that need it must not).
+  batch_id_template: "capture-{session_start}"
+
+  # multipart : one file per part (file_field); extra form fields from "fields"
+  # raw       : JPEG bytes as the body (sequential only; not used for batches)
   body: multipart
   file_field: file
 
-  # Extra form fields sent with every image (multipart only).
   fields:
     project: my-project
     camera: head_color
-    captured_at: "{captured_at}"
 
   # Extra HTTP headers. Not for secrets: use "auth" below.
   headers: {}
@@ -84,12 +99,11 @@ upload:
     header: Authorization
     scheme: Bearer
 
-  # Seconds to wait for the endpoint to answer one upload.
+  # Seconds to wait for each upload request (one file or one multipart batch).
   timeout_sec: 30
 
-  # Network errors, timeouts and HTTP 408/425/429/5xx are retried after this
-  # many seconds; the frame stays in pending/ meanwhile. Any other non-2xx
-  # answer moves the frame to failed/.
+  # After a failed shutdown flush, wait this long and retry until pending/ is
+  # empty or a non-retryable error moves files to failed/.
   retry_delay_sec: 10
 
   # true  = move uploaded frames to <output_dir>/uploaded (disk use grows)

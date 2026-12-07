@@ -18,6 +18,7 @@ import yaml
 SOURCE_MODES = ("auto", "stream", "snapshot")
 UPLOAD_METHODS = ("POST", "PUT")
 UPLOAD_BODIES = ("multipart", "raw")
+UPLOAD_DELIVERY = ("sequential", "multipart_batch")
 
 
 class ConfigError(ValueError):
@@ -50,6 +51,8 @@ class UploadConfig:
     timeout_sec: float
     retry_delay_sec: float
     keep_uploaded: bool
+    delivery: str
+    batch_id_template: str
     # Holds the resolved token, so it is kept out of repr() and logs.
     auth_headers: dict[str, str] = field(default_factory=dict, repr=False)
 
@@ -211,6 +214,10 @@ def _load_upload(root: _Section, env: dict[str, str]) -> UploadConfig:
         timeout_sec=section.positive_number("timeout_sec", 30.0),
         retry_delay_sec=section.positive_number("retry_delay_sec", 10.0),
         keep_uploaded=section.flag("keep_uploaded", True),
+        delivery=section.choice("delivery", UPLOAD_DELIVERY, "sequential"),
+        batch_id_template=section.text(
+            "batch_id_template", "capture-{session_start}", allow_empty=True
+        ),
         auth_headers=_load_auth_headers(auth, env) if enabled else {},
     )
     section.reject_unknown_keys()
