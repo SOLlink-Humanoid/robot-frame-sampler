@@ -1,22 +1,17 @@
 #!/usr/bin/env python3
-"""Sample frames from a robot camera HTTP stream and upload them.
+"""Sample frames from a robot HTTP camera stream and upload to Roboflow.
 
-Every ``capture.interval_sec`` seconds one JPEG is taken from ``source.url`` and
-stored under ``capture.output_dir/pending``. Nothing is sent to the upload
-endpoint until you stop the pipeline (Ctrl+C or SIGTERM); then every pending
-file is uploaded in one batch (see ``upload.delivery`` and ``upload.batch_id_template``).
+Each ``capture.interval_sec`` one JPEG is taken. When Roboflow upload is on,
+every frame is sent immediately to the same project batch for this run (see
+``roboflow.batch_name_template``). Runs until Ctrl+C or SIGTERM.
 
 Setup:
     pip install -r requirements.txt
-    cp config.example.yaml config.yaml      # then edit the URLs and interval
+    cp config.example.yaml config.yaml
+    # edit config.yaml (api_key, workspace, project, source url)
 
 Run:
     python run_pipeline.py [--config PATH]
-
-Files under ``capture.output_dir``:
-    pending/    captured, waiting for the next shutdown flush
-    uploaded/   accepted by the endpoint (only if ``upload.keep_uploaded``)
-    failed/     rejected by the endpoint; move back to pending/ to retry
 """
 
 from __future__ import annotations
@@ -31,7 +26,7 @@ from pathlib import Path
 
 from config import Config, ConfigError, load_config, redact_url
 from frame_source import sample_frames
-from uploader import BatchContext, Uploader
+from roboflow_uploader import RoboflowUploader, UploadStats
 
 log = logging.getLogger("pipeline")
 
@@ -52,7 +47,6 @@ def parse_args() -> argparse.Namespace:
 
 
 def save_frame(jpeg: bytes, pending_dir: Path, prefix: str) -> Path:
-    """Write ``jpeg`` into ``pending_dir`` under a UTC-timestamped name."""
     now = datetime.now(timezone.utc)
     name = f"{prefix}_{now:%Y%m%dT%H%M%S}_{now.microsecond // 1000:03d}Z.jpg"
     path = pending_dir / name
@@ -66,22 +60,16 @@ def _session_start_label(when: datetime) -> str:
     return when.strftime("%Y%m%dT%H%M%SZ")
 
 
-def _make_batch_id(template: str, session_start: str, frame_count: int) -> str:
-    if not template:
-        return session_start
-    return (
-        template.replace("{session_start}", session_start).replace(
-            "{frame_count}", str(frame_count)
-        )
-    )
+def _batch_name(template: str, session_start: str) -> str:
+    return template.replace("{session_start}", session_start)
 
 
 def _raise_keyboard_interrupt(signum: int, frame: object) -> None:
     raise KeyboardInterrupt
 
 
-def _pending_count(pending_dir: Path) -> int:
-    return len(list(pending_dir.glob("*.jpg")))
+def _sorted_pending(pending_dir: Path) -> list[Path]:
+    return sorted(pending_dir.glob("*.jpg"))
 
 
 def run(config: Config) -> None:
@@ -90,33 +78,38 @@ def run(config: Config) -> None:
     failed_dir = config.capture.output_dir / "failed"
     pending_dir.mkdir(parents=True, exist_ok=True)
 
-    session_started = datetime.now(timezone.utc)
-    session_start = _session_start_label(session_started)
+    session_start = _session_start_label(datetime.now(timezone.utc))
 
     log.info("source:   %s (mode: %s)", redact_url(config.source.url), config.source.mode)
     log.info("interval: %gs", config.capture.interval_sec)
     log.info("output:   %s", config.capture.output_dir)
 
-    backlog = _pending_count(pending_dir)
-    if backlog:
-        log.info(
-            "%d frame(s) in pending from an earlier run; they will join the batch on shutdown",
-            backlog,
-        )
+    uploader: RoboflowUploader | None = None
+    stats = UploadStats()
 
-    if config.upload.enabled:
+    if config.roboflow.enabled:
         uploaded_dir.mkdir(exist_ok=True)
         failed_dir.mkdir(exist_ok=True)
+        batch_name = _batch_name(config.roboflow.batch_name_template, session_start)
+        uploader = RoboflowUploader(config.roboflow, batch_name=batch_name)
         log.info(
-            "upload:   %s %s on shutdown (%s)",
-            config.upload.method,
-            redact_url(config.upload.url),
-            config.upload.delivery,
+            "roboflow: workspace=%s project=%s batch=%r split=%s",
+            config.roboflow.workspace,
+            config.roboflow.project,
+            batch_name,
+            config.roboflow.split,
         )
+        backlog = _sorted_pending(pending_dir)
+        if backlog:
+            log.info(
+                "%d pending frame(s) from an earlier run; uploading to this session batch",
+                len(backlog),
+            )
+            uploader.drain_pending(backlog, uploaded_dir=uploaded_dir, failed_dir=failed_dir, stats=stats)
     else:
-        log.info("upload:   disabled, frames stay in %s until upload is enabled", pending_dir)
+        log.info("roboflow: disabled, frames stay in %s", pending_dir)
 
-    log.info("Ctrl+C to stop and upload the collected batch")
+    log.info("Ctrl+C to stop")
 
     signal.signal(signal.SIGTERM, _raise_keyboard_interrupt)
 
@@ -126,42 +119,27 @@ def run(config: Config) -> None:
             path = save_frame(jpeg, pending_dir, config.capture.filename_prefix)
             captured += 1
             log.info("captured %s (%d bytes)", path.name, len(jpeg))
+            if uploader is not None:
+                uploader.drain_pending(
+                    [path],
+                    uploaded_dir=uploaded_dir,
+                    failed_dir=failed_dir,
+                    stats=stats,
+                )
     except KeyboardInterrupt:
-        log.info("stopping capture")
+        log.info("stopped")
 
-    pending_total = _pending_count(pending_dir)
-    if not config.upload.enabled or pending_total == 0:
-        log.info("captured %d frame(s)%s", captured, "" if pending_total else ", nothing to upload")
-        return
-
-    batch_id = _make_batch_id(
-        config.upload.batch_id_template, session_start, pending_total
-    )
-    log.info(
-        "uploading %d frame(s) as batch %r (%s)",
-        pending_total,
-        batch_id,
-        config.upload.delivery,
-    )
-
-    uploader = Uploader(config.upload)
-    batch = BatchContext(
-        batch_id=batch_id,
-        session_start=session_start,
-        frame_count=pending_total,
-    )
-    try:
-        outcome = uploader.upload_pending_batch(pending_dir, uploaded_dir, failed_dir, batch)
-    except KeyboardInterrupt:
-        log.info("upload interrupted; pending frames were left on disk")
+    pending_left = len(_sorted_pending(pending_dir))
+    if uploader is None:
+        log.info("captured %d frame(s)", captured)
         return
 
     log.info(
-        "captured %d this run, uploaded %d, rejected %d, still pending %d",
+        "captured %d, uploaded %d, rejected %d, still pending %d",
         captured,
-        outcome.uploaded,
-        outcome.rejected,
-        outcome.pending_left,
+        stats.uploaded,
+        stats.rejected,
+        pending_left,
     )
 
 

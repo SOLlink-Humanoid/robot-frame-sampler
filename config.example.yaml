@@ -1,111 +1,43 @@
 # Example config for run_pipeline.py.
 #
-#   cp config.example.yaml config.yaml      # then edit config.yaml
+#   cp config.example.yaml config.yaml
 #
-# config.yaml is git-ignored. Every value below is a placeholder: replace the
-# URLs with your own. Do NOT put tokens or passwords in this file; see
-# "upload.auth" for how credentials are passed through the environment.
+# config.yaml is git-ignored. Put your real api_key and URLs only in config.yaml.
+# This tracked file uses placeholders only.
 
-# ── Where frames come from ──────────────────────────────────────────────────
 source:
-  # HTTP URL on which the robot already serves its camera. Either
-  #   - an MJPEG stream  (Content-Type: multipart/x-mixed-replace), or
-  #   - a snapshot URL   (returns a single JPEG per request).
   url: "http://ROBOT_IP:8003/stream/head_color"
-
-  # auto     : decide from the response's Content-Type (recommended)
-  # stream   : require an MJPEG stream
-  # snapshot : request the URL once per interval and expect one JPEG
   mode: auto
-
-  # Seconds to wait for a connection, and for new data on an open stream,
-  # before reconnecting. While the camera is unreachable the pipeline keeps
-  # retrying (after 1s, then 2s, 4s ... up to every 30s) and resumes capturing
-  # by itself once the camera is back.
   timeout_sec: 10
 
-# ── Which frames are kept ───────────────────────────────────────────────────
 capture:
-  # One frame is captured every interval_sec seconds. Decimals are allowed
-  # (0.5 = two frames per second).
   interval_sec: 5.0
-
-  # Local working directory. A relative path is resolved against the directory
-  # of this config file. It holds three sub-directories:
-  #   pending/   captured while the pipeline runs (upload happens on shutdown)
-  #   uploaded/  accepted by the endpoint (see upload.keep_uploaded)
-  #   failed/    rejected by the endpoint; move files back to pending/ to retry
   output_dir: ./frames
-
-  # Files are named <filename_prefix>_<UTC time>.jpg,
-  # e.g. frame_20250131T093000_250Z.jpg
   filename_prefix: frame
 
-# ── Where frames go ─────────────────────────────────────────────────────────
-upload:
-  # false = capture only. Frames stay in pending/ until you run again with
-  # enabled: true and stop the pipeline (then the batch is uploaded).
+roboflow:
   enabled: true
 
-  # Roboflow (one image per HTTP request, shared batch name via query string):
-  #   url: "https://api.roboflow.com/dataset/YOUR_PROJECT/upload?batch={batch_id}"
-  #   delivery: sequential
-  #   auth:  token_env names ROBOFLOW_API_KEY; many setups use ?api_key= instead
-  #
-  # Generic endpoint that accepts many files in one multipart POST:
-  #   delivery: multipart_batch
-  #
-  # Placeholders for url / fields / headers (batch flush):
-  #   {batch_id}      from batch_id_template (below), same for every file
-  #   {session_start} UTC time when this pipeline run started (YYYYMMDDTHHMMSSZ)
-  #   {frame_count}   number of images in this flush
-  # Per-file only (sequential delivery):
-  #   {filename}      JPEG file name
-  #   {captured_at}   when that file was captured (ISO 8601 UTC)
-  url: "https://labeling.example.com/api/v1/images"
+  # Private API key (Roboflow Settings → API keys). Never commit config.yaml.
+  api_key: "REPLACE_WITH_YOUR_ROBOFLOW_API_KEY"
 
-  method: POST          # POST | PUT
+  # Project identifiers from the Roboflow URL:
+  #   https://app.roboflow.com/<workspace>/<project>/...
+  workspace: your-workspace
+  project: your-project
 
-  # sequential      : one HTTP request per image (Roboflow, most REST APIs)
-  # multipart_batch : one HTTP request with every pending image
-  delivery: sequential
+  # All images from one pipeline run go to this Roboflow batch ({session_start}
+  # is UTC when the run started, e.g. 20251207T093000Z).
+  batch_name_template: "robot-capture-{session_start}"
 
-  # Name for this flush. Use {session_start} so each Ctrl+C session is its own
-  # batch. Empty string disables batch_id (placeholders that need it must not).
-  batch_id_template: "capture-{session_start}"
+  split: train
 
-  # multipart : one file per part (file_field); extra form fields from "fields"
-  # raw       : JPEG bytes as the body (sequential only; not used for batches)
-  body: multipart
-  file_field: file
+  tags: []
+  notes: ""
 
-  fields:
-    project: my-project
-    camera: head_color
-
-  # Extra HTTP headers. Not for secrets: use "auth" below.
-  headers: {}
-
-  # Credentials. The token itself is read from the environment variable named
-  # by token_env, so it never has to be written to a file:
-  #
-  #   export UPLOAD_API_TOKEN="..."
-  #
-  # The request then carries "<header>: <scheme> <token>". Set scheme to ""
-  # to send the bare token (e.g. header: X-API-Key). Delete this whole "auth"
-  # block if the endpoint needs no authentication.
-  auth:
-    token_env: UPLOAD_API_TOKEN
-    header: Authorization
-    scheme: Bearer
-
-  # Seconds to wait for each upload request (one file or one multipart batch).
   timeout_sec: 30
-
-  # After a failed shutdown flush, wait this long and retry until pending/ is
-  # empty or a non-retryable error moves files to failed/.
   retry_delay_sec: 10
 
-  # true  = move uploaded frames to <output_dir>/uploaded (disk use grows)
-  # false = delete a frame once the endpoint has accepted it
-  keep_uploaded: true
+  # true  = keep JPEGs under frames/uploaded after Roboflow accepts them
+  # false = delete local file after a successful upload
+  keep_local_copy: true

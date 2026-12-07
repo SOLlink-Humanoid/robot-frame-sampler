@@ -1,13 +1,11 @@
 """Load and validate the pipeline config file (YAML).
 
-Secrets never live in the config file. The file only names the environment
-variable that holds the upload token; the value is read from the environment
-when the config is loaded.
+Roboflow credentials live in ``config.yaml`` (git-ignored). Only
+``config.example.yaml`` is tracked, with placeholders instead of real keys.
 """
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -16,9 +14,7 @@ from urllib.parse import urlsplit
 import yaml
 
 SOURCE_MODES = ("auto", "stream", "snapshot")
-UPLOAD_METHODS = ("POST", "PUT")
-UPLOAD_BODIES = ("multipart", "raw")
-UPLOAD_DELIVERY = ("sequential", "multipart_batch")
+ROBOFLOW_SPLITS = ("train", "valid", "test")
 
 
 class ConfigError(ValueError):
@@ -40,35 +36,31 @@ class CaptureConfig:
 
 
 @dataclass(frozen=True)
-class UploadConfig:
+class RoboflowConfig:
     enabled: bool
-    url: str
-    method: str
-    body: str
-    file_field: str
-    fields: dict[str, str]
-    headers: dict[str, str]
+    workspace: str
+    project: str
+    split: str
+    batch_name_template: str
+    tags: tuple[str, ...]
+    notes: str
     timeout_sec: float
     retry_delay_sec: float
-    keep_uploaded: bool
-    delivery: str
-    batch_id_template: str
-    # Holds the resolved token, so it is kept out of repr() and logs.
-    auth_headers: dict[str, str] = field(default_factory=dict, repr=False)
+    keep_local_copy: bool
+    api_key: str = field(default="", repr=False)
 
 
 @dataclass(frozen=True)
 class Config:
     source: SourceConfig
     capture: CaptureConfig
-    upload: UploadConfig
+    roboflow: RoboflowConfig
 
 
 class _Section:
     """Typed access to one mapping of the config, with errors that name the key."""
 
     def __init__(self, values: Any, name: str = "") -> None:
-        """``name`` is the dotted path of this mapping; empty for the file's top level."""
         if values is None:
             values = {}
         if not isinstance(values, dict):
@@ -92,7 +84,6 @@ class _Section:
                 raise ConfigError(f"'{self._where(key)}' is required")
             return default
         if not isinstance(value, str):
-            # YAML reads bare words such as off, no or 123 as non-strings.
             raise ConfigError(f"'{self._where(key)}' must be a string (put the value in quotes)")
         if not value and not allow_empty:
             raise ConfigError(f"'{self._where(key)}' must not be empty")
@@ -136,13 +127,18 @@ class _Section:
             f"'{self._where(key)}' must be one of {', '.join(choices)}, got {value!r}"
         )
 
-    def string_map(self, key: str) -> dict[str, str]:
+    def string_list(self, key: str) -> tuple[str, ...]:
         value = self._get(key)
         if value is None:
-            return {}
-        if not isinstance(value, dict):
-            raise ConfigError(f"'{self._where(key)}' must be a mapping of keys to values")
-        return {str(name): str(item) for name, item in value.items()}
+            return ()
+        if not isinstance(value, list):
+            raise ConfigError(f"'{self._where(key)}' must be a list of strings")
+        items = []
+        for index, item in enumerate(value):
+            if not isinstance(item, str) or not item:
+                raise ConfigError(f"'{self._where(key)}[{index}]' must be a non-empty string")
+            items.append(item)
+        return tuple(items)
 
     def section(self, key: str) -> "_Section":
         return _Section(self._get(key), self._where(key))
@@ -182,54 +178,39 @@ def _load_capture(root: _Section, base_dir: Path) -> CaptureConfig:
     return config
 
 
-def _load_auth_headers(section: _Section, env: dict[str, str]) -> dict[str, str]:
-    token_env = section.text("token_env", "", allow_empty=True)
-    header = section.text("header", "Authorization")
-    # An empty scheme sends the bare token, e.g. for an "X-API-Key" header.
-    scheme = section.text("scheme", "Bearer", allow_empty=True)
-    section.reject_unknown_keys()
-    if not token_env:
-        return {}
-    token = env.get(token_env, "")
-    if not token:
-        raise ConfigError(
-            f"environment variable {token_env} (named by 'upload.auth.token_env') is not set"
-        )
-    return {header: f"{scheme} {token}" if scheme else token}
-
-
-def _load_upload(root: _Section, env: dict[str, str]) -> UploadConfig:
-    section = root.section("upload")
+def _load_roboflow(root: _Section) -> RoboflowConfig:
+    section = root.section("roboflow")
     enabled = section.flag("enabled", True)
-    auth = section.section("auth")
-    config = UploadConfig(
+    api_key = ""
+    if enabled:
+        api_key = section.text("api_key")
+        if api_key.startswith("REPLACE_") or api_key == "YOUR_ROBOFLOW_API_KEY":
+            raise ConfigError(
+                f"'{section._where('api_key')}' still has the example placeholder; "
+                "paste your private key in config.yaml"
+            )
+    else:
+        section.text("api_key", "", allow_empty=True)
+
+    config = RoboflowConfig(
         enabled=enabled,
-        # The URL is only needed, and only validated, when uploading is on.
-        url=section.url("url") if enabled else section.text("url", "", allow_empty=True),
-        method=section.choice("method", UPLOAD_METHODS, "POST"),
-        body=section.choice("body", UPLOAD_BODIES, "multipart"),
-        file_field=section.text("file_field", "file"),
-        fields=section.string_map("fields"),
-        headers=section.string_map("headers"),
+        workspace=section.text("workspace") if enabled else section.text("workspace", "", allow_empty=True),
+        project=section.text("project") if enabled else section.text("project", "", allow_empty=True),
+        split=section.choice("split", ROBOFLOW_SPLITS, "train"),
+        batch_name_template=section.text("batch_name_template", "robot-capture-{session_start}"),
+        tags=section.string_list("tags"),
+        notes=section.text("notes", "", allow_empty=True),
         timeout_sec=section.positive_number("timeout_sec", 30.0),
         retry_delay_sec=section.positive_number("retry_delay_sec", 10.0),
-        keep_uploaded=section.flag("keep_uploaded", True),
-        delivery=section.choice("delivery", UPLOAD_DELIVERY, "sequential"),
-        batch_id_template=section.text(
-            "batch_id_template", "capture-{session_start}", allow_empty=True
-        ),
-        auth_headers=_load_auth_headers(auth, env) if enabled else {},
+        keep_local_copy=section.flag("keep_local_copy", True),
+        api_key=api_key,
     )
     section.reject_unknown_keys()
     return config
 
 
-def load_config(path: Path, env: dict[str, str] | None = None) -> Config:
-    """Read ``path`` and return the validated config.
-
-    Relative ``capture.output_dir`` values resolve against the config file's
-    directory, so the pipeline behaves the same from any working directory.
-    """
+def load_config(path: Path) -> Config:
+    """Read ``path`` and return the validated config."""
     path = Path(path).expanduser().resolve()
     try:
         text = path.read_text(encoding="utf-8")
@@ -250,7 +231,7 @@ def load_config(path: Path, env: dict[str, str] | None = None) -> Config:
     config = Config(
         source=_load_source(root),
         capture=_load_capture(root, path.parent),
-        upload=_load_upload(root, dict(os.environ) if env is None else env),
+        roboflow=_load_roboflow(root),
     )
     root.reject_unknown_keys()
     return config
