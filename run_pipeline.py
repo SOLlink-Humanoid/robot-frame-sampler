@@ -131,7 +131,9 @@ def run(config: Config) -> None:
     captured = 0
     deadline = time.monotonic() + config.capture.duration_sec
     try:
-        for jpeg in sample_frames(config.source, config.capture.interval_sec):
+        for jpeg in sample_frames(
+            config.source, config.capture.interval_sec, deadline=deadline
+        ):
             if time.monotonic() >= deadline:
                 log.info("capture duration reached (%.0fs)", config.capture.duration_sec)
                 break

@@ -118,8 +118,13 @@ def _mjpeg_boundary(response: requests.Response, mode: str) -> str | None:
     return boundary
 
 
-def sample_frames(source: SourceConfig, interval_sec: float) -> Iterator[bytes]:
-    """Yield one JPEG about every ``interval_sec`` seconds, forever.
+def sample_frames(
+    source: SourceConfig,
+    interval_sec: float,
+    *,
+    deadline: float | None = None,
+) -> Iterator[bytes]:
+    """Yield one JPEG about every ``interval_sec`` seconds until ``deadline`` (monotonic).
 
     Connection errors and broken streams are logged and retried, so the caller
     only ever sees frames.
@@ -127,7 +132,7 @@ def sample_frames(source: SourceConfig, interval_sec: float) -> Iterator[bytes]:
     last_yield = float("-inf")
     retry_delay = RECONNECT_DELAY_SEC
 
-    while True:
+    while deadline is None or time.monotonic() < deadline:
         started = time.monotonic()
         problem = None
         try:
@@ -165,5 +170,10 @@ def sample_frames(source: SourceConfig, interval_sec: float) -> Iterator[bytes]:
             retry_delay = min(retry_delay * 2, MAX_RECONNECT_DELAY_SEC)
             log.warning("cannot read camera source: %s; retrying in %.0fs", problem, pause)
 
+        if deadline is not None and time.monotonic() >= deadline:
+            return
         if pause > 0:
-            time.sleep(pause)
+            if deadline is not None:
+                pause = min(pause, max(0.0, deadline - time.monotonic()))
+            if pause > 0:
+                time.sleep(pause)
