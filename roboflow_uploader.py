@@ -15,7 +15,7 @@ from config import RoboflowConfig
 
 log = logging.getLogger(__name__)
 
-ROBOFLOW_UPLOAD_URL = "https://api.roboflow.com/{workspace}/{project}/upload"
+ROBOFLOW_UPLOAD_URL = "https://api.roboflow.com/dataset/{project}/upload"
 RETRYABLE_STATUSES = frozenset({408, 425, 429})
 
 
@@ -37,10 +37,7 @@ class RoboflowUploader:
         self._batch_name = batch_name
         self._session = requests.Session()
         self._session.headers.setdefault("User-Agent", "robot-frame-sampler/1.0")
-        self._endpoint = ROBOFLOW_UPLOAD_URL.format(
-            workspace=config.workspace,
-            project=config.project,
-        )
+        self._endpoint = ROBOFLOW_UPLOAD_URL.format(project=config.project)
 
     @property
     def batch_name(self) -> str:
@@ -60,32 +57,17 @@ class RoboflowUploader:
 
     def upload_file(self, path: Path) -> None:
         data = path.read_bytes()
-        params = self._params(path)
-        headers = {"Authorization": f"Bearer {self._config.api_key}"}
+        params = [("api_key", self._config.api_key), *self._params(path)]
         try:
             response = self._session.post(
                 self._endpoint,
                 params=params,
-                headers=headers,
                 files={"file": (path.name, data, "image/jpeg")},
                 timeout=self._config.timeout_sec,
                 allow_redirects=False,
             )
         except requests.RequestException as exc:
             raise RoboflowUploadError(str(exc), retryable=True) from exc
-
-        if response.status_code == 401:
-            params = [("api_key", self._config.api_key), *params]
-            try:
-                response = self._session.post(
-                    self._endpoint,
-                    params=params,
-                    files={"file": (path.name, data, "image/jpeg")},
-                    timeout=self._config.timeout_sec,
-                    allow_redirects=False,
-                )
-            except requests.RequestException as exc:
-                raise RoboflowUploadError(str(exc), retryable=True) from exc
 
         if 200 <= response.status_code < 300:
             return
