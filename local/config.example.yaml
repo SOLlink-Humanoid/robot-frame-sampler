@@ -1,4 +1,5 @@
 # Robot camera sampling and Roboflow upload.
+# Setup: see README.md in the repository root.
 #   cp local/config.example.yaml local/config.yaml
 #   cp local/credentials.example.yaml local/credentials.yaml
 
