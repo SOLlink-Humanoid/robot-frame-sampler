@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """Sample frames from a robot HTTP camera stream and upload to Roboflow.
 
-Each ``capture.interval_sec`` one JPEG is taken. When Roboflow upload is on,
-every frame is sent immediately to the same project batch for this run (see
-``roboflow.batch_name_template``). Runs until Ctrl+C or SIGTERM.
+Each ``capture.interval_sec`` one JPEG is taken until ``capture.duration_sec``
+elapses (Ctrl+C or SIGTERM still ends the run early). When Roboflow upload is
+on, every frame is sent to the project named in ``label_source.url``
+(``roboflow://…``) using ``label_source.token`` from ``local/credentials.yaml``.
 
 Setup:
     pip install -r requirements.txt
-    cp config.example.yaml config.yaml
-    # edit config.yaml (api_key, workspace, project, source url)
+    cp local/config.example.yaml local/config.yaml
+    cp local/credentials.example.yaml local/credentials.yaml
 
 Run:
-    python run_pipeline.py [--config PATH]
+    python run_pipeline.py [--config PATH] [--credentials PATH]
 """
 
 from __future__ import annotations
@@ -21,16 +22,22 @@ import logging
 import os
 import signal
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from config import Config, ConfigError, load_config, redact_url
+from config import (
+    DEFAULT_CONFIG_PATH,
+    DEFAULT_CREDENTIALS_PATH,
+    Config,
+    ConfigError,
+    load_config,
+    redact_url,
+)
 from frame_source import sample_frames
 from roboflow_uploader import RoboflowUploader, UploadStats
 
 log = logging.getLogger("pipeline")
-
-DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent / "config.yaml"
 
 
 def parse_args() -> argparse.Namespace:
@@ -41,7 +48,13 @@ def parse_args() -> argparse.Namespace:
         "--config",
         type=Path,
         default=DEFAULT_CONFIG_PATH,
-        help=f"path to the YAML config (default: {DEFAULT_CONFIG_PATH})",
+        help=f"path to YAML config (default: {DEFAULT_CONFIG_PATH})",
+    )
+    parser.add_argument(
+        "--credentials",
+        type=Path,
+        default=DEFAULT_CREDENTIALS_PATH,
+        help=f"path to credentials YAML (default: {DEFAULT_CREDENTIALS_PATH})",
     )
     return parser.parse_args()
 
@@ -82,6 +95,7 @@ def run(config: Config) -> None:
 
     log.info("source:   %s (mode: %s)", redact_url(config.source.url), config.source.mode)
     log.info("interval: %gs", config.capture.interval_sec)
+    log.info("duration: %gs", config.capture.duration_sec)
     log.info("output:   %s", config.capture.output_dir)
 
     uploader: RoboflowUploader | None = None
@@ -93,7 +107,8 @@ def run(config: Config) -> None:
         batch_name = _batch_name(config.roboflow.batch_name_template, session_start)
         uploader = RoboflowUploader(config.roboflow, batch_name=batch_name)
         log.info(
-            "roboflow: workspace=%s project=%s batch=%r split=%s",
+            "roboflow: %s workspace=%s project=%s batch=%r split=%s",
+            config.label_source.url,
             config.roboflow.workspace,
             config.roboflow.project,
             batch_name,
@@ -109,13 +124,17 @@ def run(config: Config) -> None:
     else:
         log.info("roboflow: disabled, frames stay in %s", pending_dir)
 
-    log.info("Ctrl+C to stop")
+    log.info("collecting for %.0fs (Ctrl+C to stop early)", config.capture.duration_sec)
 
     signal.signal(signal.SIGTERM, _raise_keyboard_interrupt)
 
     captured = 0
+    deadline = time.monotonic() + config.capture.duration_sec
     try:
         for jpeg in sample_frames(config.source, config.capture.interval_sec):
+            if time.monotonic() >= deadline:
+                log.info("capture duration reached (%.0fs)", config.capture.duration_sec)
+                break
             path = save_frame(jpeg, pending_dir, config.capture.filename_prefix)
             captured += 1
             log.info("captured %s (%d bytes)", path.name, len(jpeg))
@@ -126,8 +145,11 @@ def run(config: Config) -> None:
                     failed_dir=failed_dir,
                     stats=stats,
                 )
+            if time.monotonic() >= deadline:
+                log.info("capture duration reached (%.0fs)", config.capture.duration_sec)
+                break
     except KeyboardInterrupt:
-        log.info("stopped")
+        log.info("stopped early")
 
     pending_left = len(_sorted_pending(pending_dir))
     if uploader is None:
@@ -151,7 +173,7 @@ def main() -> int:
         datefmt="%Y-%m-%d %H:%M:%S",
     )
     try:
-        config = load_config(args.config)
+        config = load_config(args.config, args.credentials)
     except ConfigError as exc:
         log.error("%s", exc)
         return 2

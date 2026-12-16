@@ -1,0 +1,29 @@
+# Robot camera sampling and Roboflow upload.
+#   cp local/config.example.yaml local/config.yaml
+#   cp local/credentials.example.yaml local/credentials.yaml
+
+source:
+  url: "http://ROBOT_IP:8003/stream/head_color"
+  mode: auto
+  timeout_sec: 10
+
+capture:
+  interval_sec: 5.0
+  duration_sec: 600.0
+  output_dir: ./frames
+  filename_prefix: frame
+
+# Same scheme as yolo-train-publish. API key lives in credentials.yaml.
+label_source:
+  url: roboflow://<workspace>/<project>/latest
+  auth: none
+
+roboflow:
+  enabled: true
+  batch_name_template: "robot-capture-{session_start}"
+  split: train
+  tags: []
+  notes: ""
+  timeout_sec: 30
+  retry_delay_sec: 10
+  keep_local_copy: true

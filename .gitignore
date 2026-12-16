@@ -1,9 +1,11 @@
-# Local config (real URLs) and captured data stay out of the repository.
-config.yaml
+local/config.yaml
+local/credentials.yaml
 frames/
-
 .env
 .venv/
 __pycache__/
 *.pyc
 .DS_Store
+# legacy paths (before local/ split)
+config.yaml
+credentials.yaml

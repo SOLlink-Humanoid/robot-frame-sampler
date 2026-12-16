@@ -1,7 +1,8 @@
-"""Load and validate the pipeline config file (YAML).
+"""Load ``local/config.yaml`` and ``local/credentials.yaml``.
 
-Roboflow credentials live in ``config.yaml`` (git-ignored). Only
-``config.example.yaml`` is tracked, with placeholders instead of real keys.
+Roboflow project and API key follow yolo-train-publish: ``label_source.url`` is
+``roboflow://<workspace>/<project>/<version|latest>`` and the private key is
+``label_source.token`` in credentials.yaml (never committed).
 """
 
 from __future__ import annotations
@@ -13,8 +14,15 @@ from urllib.parse import urlsplit
 
 import yaml
 
+from roboflow_target import parse as parse_roboflow_url
+
 SOURCE_MODES = ("auto", "stream", "snapshot")
 ROBOFLOW_SPLITS = ("train", "valid", "test")
+REPO_ROOT = Path(__file__).resolve().parent
+LOCAL_DIR = REPO_ROOT / "local"
+DEFAULT_CONFIG_PATH = LOCAL_DIR / "config.yaml"
+DEFAULT_CREDENTIALS_PATH = LOCAL_DIR / "credentials.yaml"
+PLACEHOLDER_TOKENS = frozenset({"", "YOUR_ROBOFLOW_API_KEY", "REPLACE_WITH_YOUR_ROBOFLOW_API_KEY"})
 
 
 class ConfigError(ValueError):
@@ -31,8 +39,15 @@ class SourceConfig:
 @dataclass(frozen=True)
 class CaptureConfig:
     interval_sec: float
+    duration_sec: float
     output_dir: Path
     filename_prefix: str
+
+
+@dataclass(frozen=True)
+class LabelSourceConfig:
+    url: str
+    auth: str
 
 
 @dataclass(frozen=True)
@@ -40,6 +55,7 @@ class RoboflowConfig:
     enabled: bool
     workspace: str
     project: str
+    version: str
     split: str
     batch_name_template: str
     tags: tuple[str, ...]
@@ -54,12 +70,11 @@ class RoboflowConfig:
 class Config:
     source: SourceConfig
     capture: CaptureConfig
+    label_source: LabelSourceConfig
     roboflow: RoboflowConfig
 
 
 class _Section:
-    """Typed access to one mapping of the config, with errors that name the key."""
-
     def __init__(self, values: Any, name: str = "") -> None:
         if values is None:
             values = {}
@@ -89,7 +104,7 @@ class _Section:
             raise ConfigError(f"'{self._where(key)}' must not be empty")
         return value
 
-    def url(self, key: str) -> str:
+    def url_http(self, key: str) -> str:
         value = self.text(key)
         parts = urlsplit(value)
         if parts.scheme not in ("http", "https") or not parts.netloc:
@@ -150,10 +165,35 @@ class _Section:
             raise ConfigError(f"unknown key(s) {where}: {', '.join(unknown)}")
 
 
+def _read_yaml(path: Path, *, missing_hint: str) -> dict:
+    path = path.expanduser().resolve()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise ConfigError(f"file not found: {path} ({missing_hint})") from None
+    except OSError as exc:
+        raise ConfigError(f"cannot read {path}: {exc}") from None
+    try:
+        raw = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"{path.name} is not valid YAML: {exc}") from None
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{path.name} must be a YAML mapping at the top level")
+    return raw
+
+
+def _credential(creds: dict, section: str, key: str) -> str:
+    block = creds.get(section)
+    if not isinstance(block, dict):
+        return ""
+    value = block.get(key)
+    return value.strip() if isinstance(value, str) else ""
+
+
 def _load_source(root: _Section) -> SourceConfig:
     section = root.section("source")
     config = SourceConfig(
-        url=section.url("url"),
+        url=section.url_http("url"),
         mode=section.choice("mode", SOURCE_MODES, "auto"),
         timeout_sec=section.positive_number("timeout_sec", 10.0),
     )
@@ -171,6 +211,7 @@ def _load_capture(root: _Section, base_dir: Path) -> CaptureConfig:
         raise ConfigError("'capture.filename_prefix' must not contain path separators")
     config = CaptureConfig(
         interval_sec=section.positive_number("interval_sec"),
+        duration_sec=section.positive_number("duration_sec"),
         output_dir=output_dir,
         filename_prefix=prefix,
     )
@@ -178,24 +219,49 @@ def _load_capture(root: _Section, base_dir: Path) -> CaptureConfig:
     return config
 
 
-def _load_roboflow(root: _Section) -> RoboflowConfig:
+def _load_label_source(root: _Section) -> LabelSourceConfig:
+    section = root.section("label_source")
+    config = LabelSourceConfig(
+        url=section.text("url"),
+        auth=section.text("auth", "none"),
+    )
+    section.reject_unknown_keys()
+    return config
+
+
+def _load_roboflow(
+    root: _Section, label_source: LabelSourceConfig, creds: dict
+) -> RoboflowConfig:
     section = root.section("roboflow")
     enabled = section.flag("enabled", True)
+    workspace, project, version = "", "", ""
     api_key = ""
+
     if enabled:
-        api_key = section.text("api_key")
-        if api_key.startswith("REPLACE_") or api_key == "YOUR_ROBOFLOW_API_KEY":
+        try:
+            workspace, project, version = parse_roboflow_url(label_source.url)
+        except ValueError as exc:
             raise ConfigError(
-                f"'{section._where('api_key')}' still has the example placeholder; "
-                "paste your private key in config.yaml"
+                f"label_source.url must be roboflow://<workspace>/<project>/<version|latest> "
+                f"when roboflow.enabled is true ({exc})"
+            ) from exc
+        if label_source.auth not in ("none", ""):
+            raise ConfigError(
+                "label_source.auth must be 'none' for roboflow:// URLs; "
+                "put the API key in local/credentials.yaml label_source.token"
             )
-    else:
-        section.text("api_key", "", allow_empty=True)
+        api_key = _credential(creds, "label_source", "token")
+        if api_key in PLACEHOLDER_TOKENS or api_key.startswith("REPLACE_"):
+            raise ConfigError(
+                "local/credentials.yaml label_source.token is missing or still a placeholder; "
+                "paste your Roboflow Private API Key"
+            )
 
     config = RoboflowConfig(
         enabled=enabled,
-        workspace=section.text("workspace") if enabled else section.text("workspace", "", allow_empty=True),
-        project=section.text("project") if enabled else section.text("project", "", allow_empty=True),
+        workspace=workspace,
+        project=project,
+        version=version,
         split=section.choice("split", ROBOFLOW_SPLITS, "train"),
         batch_name_template=section.text("batch_name_template", "robot-capture-{session_start}"),
         tags=section.string_list("tags"),
@@ -209,29 +275,22 @@ def _load_roboflow(root: _Section) -> RoboflowConfig:
     return config
 
 
-def load_config(path: Path) -> Config:
-    """Read ``path`` and return the validated config."""
-    path = Path(path).expanduser().resolve()
-    try:
-        text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        raise ConfigError(
-            f"config file not found: {path} "
-            "(copy config.example.yaml to config.yaml and edit it)"
-        ) from None
-    except OSError as exc:
-        raise ConfigError(f"cannot read config file {path}: {exc}") from None
-
-    try:
-        raw = yaml.safe_load(text)
-    except yaml.YAMLError as exc:
-        raise ConfigError(f"config file {path} is not valid YAML: {exc}") from None
-
-    root = _Section(raw)
+def load_config(
+    path: Path | None = None,
+    credentials_path: Path | None = None,
+) -> Config:
+    config_path = Path(path or DEFAULT_CONFIG_PATH).expanduser()
+    creds_path = Path(credentials_path or DEFAULT_CREDENTIALS_PATH).expanduser()
+    missing_cfg = f"cp {LOCAL_DIR / 'config.example.yaml'} {config_path}"
+    missing_cred = f"cp {LOCAL_DIR / 'credentials.example.yaml'} {creds_path}"
+    root = _Section(_read_yaml(config_path, missing_hint=missing_cfg))
+    creds = _read_yaml(creds_path, missing_hint=missing_cred)
+    label_source = _load_label_source(root)
     config = Config(
         source=_load_source(root),
-        capture=_load_capture(root, path.parent),
-        roboflow=_load_roboflow(root),
+        capture=_load_capture(root, REPO_ROOT),
+        label_source=label_source,
+        roboflow=_load_roboflow(root, label_source, creds),
     )
     root.reject_unknown_keys()
     return config
