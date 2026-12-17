@@ -62,4 +62,22 @@ def _register_builtin_backends() -> None:
     register_uploader("roboflow", build_roboflow_uploader)
 
 
+def _load_local_plugins() -> None:
+    """Import ``local/plugins.py`` if present (gitignored) to register custom backends."""
+    from pathlib import Path
+    import importlib.util
+
+    plugin_path = Path(__file__).resolve().parent / "local" / "plugins.py"
+    if not plugin_path.is_file():
+        return
+    spec = importlib.util.spec_from_file_location(
+        "robot_frame_sampler_local_plugins", plugin_path
+    )
+    if spec is None or spec.loader is None:
+        return
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+
 _register_builtin_backends()
+_load_local_plugins()

@@ -23,7 +23,8 @@ Turn upload off with `upload.enabled: false`, or (legacy) `roboflow.enabled: fal
    register_uploader("mybackend", build_my_backend_uploader)
    ```
 
-   Call `register_uploader` from an import that runs before `create_uploader` (e.g. at the bottom of your module, like `roboflow_uploader` + `upload_factory._register_builtin_backends`).
+   - **Without forking core**: copy `local/plugins.example.py` → `local/plugins.py` and call `register_uploader` there (loaded automatically at startup).
+   - **In-tree backend**: same as Roboflow — register inside `upload_factory._register_builtin_backends`.
 
 3. Document a URL form, e.g. `mybackend://bucket/prefix`, and load any secrets from `local/credentials.yaml`.
 

@@ -1,6 +1,6 @@
 # robot_frame_sampler
 
-로봇(또는 HTTP 카메라)의 **MJPEG / 스냅샷 URL**에서 주기적으로 JPEG를 받아 **라벨링/데이터 저장소**에 올리는 도구입니다. 기본 제공 백엔드는 **Roboflow**이며, `label_source.url`의 **스킴**으로 백엔드를 고릅니다 (`roboflow://…`). 다른 저장소는 동일 인터페이스(`FrameUploader`)만 구현하면 됩니다 → [label_store_backends.md](label_store_backends.md).
+로봇(또는 HTTP 카메라)의 **MJPEG / 스냅샷 URL**에서 주기적으로 JPEG를 받아 **라벨링/데이터 저장소**에 올리는 도구입니다. 지금 기본 설정은 **Roboflow**로 올리도록 되어 있고, 다른 저장소를 쓰려면 업로드 부분만 어댑터로 연결하면 **캡처·간격·로컬 폴더 처리**는 그대로 재사용할 수 있습니다.
 
 Roboflow **프로젝트·API 키** 설정 방식은 [yolo-train-publish](../yolo-train-publish)와 같습니다: `local/config.yaml`에는 `roboflow://…` URL만 두고, 키는 `local/credentials.yaml`에 둡니다.
 
@@ -10,7 +10,7 @@ Roboflow **프로젝트·API 키** 설정 방식은 [yolo-train-publish](../yolo
 |------|------|
 | 연결 | `source.url`로 HTTP 스트림 또는 스냅샷에 접속 (`mode: auto`면 Content-Type으로 구분) |
 | 캡처 | `capture.interval_sec`마다 JPEG 1장 → `frames/pending/` |
-| 업로드 | Roboflow가 켜져 있으면 **캡처 직후** 해당 파일을 업로드 (같은 batch 이름 유지) |
+| 업로드 | 업로드가 켜져 있으면 **캡처 직후** `label_source.url`에 맞는 저장소로 전송 (Roboflow는 같은 batch 유지) |
 | 종료 | `capture.duration_sec`이 지나면 자동 종료 (카메라 재연결 대기 중에도 기한 적용). Ctrl+C로 조기 종료 가능 |
 
 ## 사전 준비
@@ -104,6 +104,68 @@ frames/
   uploaded/   # Roboflow 수락 후 보관(keep_local_copy)
   failed/     # Roboflow 거절 등
 ```
+
+## 업로드 어댑터 (개발자용)
+
+카메라에서 JPEG를 받는 부분(`source`, `capture`, `frame_source`)과 **저장소로 보내는 부분**이 분리되어 있습니다. Roboflow는 그중 **기본으로 포함된 어댑터** 하나일 뿐입니다.
+
+### 무엇이 공통인가
+
+`run_pipeline.py`가 담당하는 흐름은 저장소와 무관합니다.
+
+- HTTP 스트림/스냅샷 연결·재연결
+- `interval_sec` / `duration_sec`에 따른 캡처
+- `frames/pending/` 저장 → 업로드 시도 → 성공 시 `uploaded/`, 실패 시 `failed/`
+- 일시 오류 시 `upload.retry_delay_sec` 간격 재시도
+
+### 무엇을 구현하면 되는가
+
+업로드 어댑터는 `upload_base.py`의 **`FrameUploader`** 계약을 따릅니다. 구현자가 채울 것은 세 가지뿐입니다.
+
+| 메서드 | 역할 |
+|--------|------|
+| `backend_name()` | 로그용 짧은 이름 (예: `roboflow`) |
+| `describe_target()` | 목적지 설명 (비밀값·토큰 제외) |
+| `upload_file(path)` | JPEG 한 장 전송. 실패 시 `UploadError(…, retryable=True/False)` |
+
+재시도, 통계(`UploadStats`), 로컬 파일 이동은 **기본 클래스**가 처리합니다. 참고 구현: `roboflow_uploader.py`.
+
+### 설정과 연결
+
+1. **`label_source.url`** — URI **스킴**으로 어댑터를 고릅니다. Roboflow 예: `roboflow://<workspace>/<project>/latest`.
+2. **`upload`** — 켜기/끄기, 로컬 사본 유지, 재시도 간격 (저장소 공통).
+3. **저장소 전용 YAML** — Roboflow는 `roboflow:` 섹션. 새 백엔드는 `config.py`에 섹션 로딩을 추가하고, URL·자격 증명 규칙을 문서화합니다 (`local/credentials.yaml` 권장).
+
+실행 시 `upload_factory.create_uploader()`가 URL 스킴에 등록된 팩토리를 찾아 어댑터를 만듭니다.
+
+### 등록 방법
+
+팩토리 시그니처: `(config: Config, session_start: str, behavior: UploadBehavior) -> FrameUploader`
+
+```python
+from upload_factory import register_uploader
+
+def build_my_uploader(config, session_start, behavior):
+    ...
+
+register_uploader("mybackend", build_my_uploader)  # URL: mybackend://…
+```
+
+- **코어 수정 없이**: `local/plugins.example.py`를 참고해 `local/plugins.py`를 만들면 기동 시 자동으로 `register_uploader`가 실행됩니다 (`local/plugins.py`는 커밋하지 않음).
+- **저장소를 저장소에 포함할 때**: Roboflow와 같이 `upload_factory.py`의 내장 등록에 추가해도 됩니다.
+
+자세한 체크리스트: [label_store_backends.md](label_store_backends.md).
+
+### 한계 (검토 요약)
+
+| 항목 | 상태 |
+|------|------|
+| 캡처 파이프라인 재사용 | 어댑터만 바꾸면 동일 |
+| Roboflow 기본 동작 | `roboflow://` + `roboflow:` 설정 |
+| 다른 저장소 | 어댑터 + 설정 로딩 + `register_uploader` 필요 |
+| `config.py` | 새 저장소마다 YAML 필드 추가는 **필수** (자동 플러그인 설정은 없음) |
+
+정리하면, **“설정 + 업로드 방식을 인터페이스대로 구현하고 등록하면”** 이 도구의 수집·업로드 루프를 그대로 쓸 수 있다는 이해가 맞습니다. 다만 **설정 파일 형식**은 각 백엔드마다 `config.py`에 한 번씩 연결해 주어야 합니다.
 
 ## 다른 도구와 연계
 
