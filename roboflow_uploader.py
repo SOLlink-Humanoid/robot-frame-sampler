@@ -1,4 +1,9 @@
-"""Roboflow implementation of :class:`upload_base.FrameUploader`."""
+"""Upload adapter for Roboflow datasets.
+
+Implements :class:`upload_base.FrameUploader`. This module is both the **reference
+example** for new backends and the **supported built-in** path for Roboflow users
+(configure ``roboflow://…``; no extra code required).
+"""
 
 from __future__ import annotations
 

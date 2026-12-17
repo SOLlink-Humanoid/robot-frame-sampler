@@ -57,6 +57,7 @@ def create_uploader(config: Config, *, session_start: str) -> FrameUploader | No
 
 
 def _register_builtin_backends() -> None:
+    """First-party adapters (Roboflow = reference example + usable as-is)."""
     from roboflow_uploader import build_roboflow_uploader
 
     register_uploader("roboflow", build_roboflow_uploader)

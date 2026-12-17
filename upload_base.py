@@ -1,4 +1,9 @@
-"""Shared upload interface for label-store backends."""
+"""Upload adapter interface for label-store backends.
+
+Capture and scheduling live elsewhere; each storage (Roboflow, custom, …) subclasses
+:class:`FrameUploader` and registers a URI scheme. See README and ``roboflow_uploader``
+for the bundled reference implementation.
+"""
 
 from __future__ import annotations
 
