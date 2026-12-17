@@ -1,8 +1,12 @@
 # robot_frame_sampler
 
-로봇(또는 HTTP 카메라)의 **MJPEG / 스냅샷 URL**에서 주기적으로 JPEG를 받아 **라벨링/데이터 저장소**에 올리는 도구입니다. 지금 기본 설정은 **Roboflow**로 올리도록 되어 있고, 다른 저장소를 쓰려면 업로드 부분만 어댑터로 연결하면 **캡처·간격·로컬 폴더 처리**는 그대로 재사용할 수 있습니다.
+로봇(또는 HTTP 카메라)의 **MJPEG / 스냅샷 URL**에서 주기적으로 JPEG를 받아, 원하는 **라벨링·데이터 저장소**로 올리는 수집기입니다.
 
-Roboflow **프로젝트·API 키** 설정 방식은 [yolo-train-publish](../yolo-train-publish)와 같습니다: `local/config.yaml`에는 `roboflow://…` URL만 두고, 키는 `local/credentials.yaml`에 둡니다.
+**이 도구의 중심은 HTTP 캡처와 업로드 흐름**이고, 저장소별 전송은 **어댑터**로 열어 두었습니다. 다른 팀/저장소는 그 계약에 맞게 업로드 부분만 구현·등록하면, **캡처·간격·로컬 폴더·재시도**는 그대로 재사용할 수 있습니다.
+
+**Roboflow**는 그 어댑터의 **동봉 구현(레퍼런스이면서 실사용 가능)** 입니다. 인터페이스를 따르는 **예시 코드**이기도 하고, Roboflow를 쓰는 경우 **추가 개발 없이** `local/config.example.yaml`과 같이 설정만 맞추면 그대로 운영할 수 있습니다. 저장소 예시는 README·`roboflow_uploader.py`를 보면 됩니다.
+
+Roboflow 설정(URL·API 키)은 [yolo-train-publish](../yolo-train-publish)와 같습니다: `roboflow://…`는 `config.yaml`, 키는 `local/credentials.yaml`.
 
 ## 동작 요약
 
@@ -17,7 +21,7 @@ Roboflow **프로젝트·API 키** 설정 방식은 [yolo-train-publish](../yolo
 
 - Python 3.10+ 권장
 - 네트워크에서 접근 가능한 **카메라 HTTP URL** (예: MJPEG `multipart/x-mixed-replace`)
-- Roboflow **Private API Key**, 업로드할 **workspace / project**
+- **업로드 대상**에 맞는 자격 증명·설정 (Roboflow를 쓸 때만 Private API Key와 workspace/project 필요)
 - 이 저장소는 **Kubeflow를 사용하지 않습니다**. 상시/배치 수집은 `python run_pipeline.py` 한 프로세스로 실행합니다.
 
 비밀 값은 **`local/config.yaml`**, **`local/credentials.yaml`**에만 두고 커밋하지 마세요 (`.gitignore` 처리됨).
@@ -81,11 +85,15 @@ label_source:
 
 성공한 업로드는 `upload.keep_local_copy: true`일 때 `frames/uploaded/`로 옮깁니다. 실패한 파일은 `frames/failed/`입니다.
 
-## Roboflow batch
+## Roboflow로 바로 쓰기 (동봉 어댑터)
 
-- run이 시작될 때 `batch_name_template`으로 batch 이름이 정해집니다 (기본 `robot-capture-{session_start}`).
-- 그 run에서 올라간 모든 이미지가 **같은 batch**에 쌓입니다.
+`label_source.url`을 `roboflow://…`로 두면 **내장 Roboflow 어댑터**가 동작합니다. 별도 파이썬 코드 없이 예시 설정을 채우면 됩니다.
+
+- run마다 `roboflow.batch_name_template`으로 batch 이름이 정해집니다 (기본 `robot-capture-{session_start}`).
+- 그 run에서 올라간 이미지는 **같은 batch**에 쌓입니다.
 - Roboflow UI에서 해당 batch로 라벨링·검수하면 됩니다.
+
+다른 저장소를 쓰려면 아래 **업로드 어댑터 (개발자용)** 를 참고해, Roboflow 구현과 같은 방식으로 어댑터를 추가하면 됩니다.
 
 ## 자주 하는 실수
 
@@ -101,13 +109,16 @@ label_source:
 ```
 frames/
   pending/    # 업로드 전·실패 후 남은 파일
-  uploaded/   # Roboflow 수락 후 보관(keep_local_copy)
-  failed/     # Roboflow 거절 등
+  uploaded/   # 업로드 성공 후 보관(keep_local_copy)
+  failed/     # 업로드 거절·실패 등
 ```
 
 ## 업로드 어댑터 (개발자용)
 
-카메라에서 JPEG를 받는 부분(`source`, `capture`, `frame_source`)과 **저장소로 보내는 부분**이 분리되어 있습니다. Roboflow는 그중 **기본으로 포함된 어댑터** 하나일 뿐입니다.
+카메라에서 JPEG를 받는 부분(`source`, `capture`, `frame_source`)과 **저장소로 보내는 부분**이 분리되어 있습니다.
+
+- **Roboflow**: 인터페이스에 맞춘 **레퍼런스 구현**이 저장소에 포함되어 있고, Roboflow 사용자는 **그대로 설정만으로 사용**하면 됩니다.
+- **그 외 저장소**: 같은 계약으로 어댑터를 **직접 구현·등록**해 연결합니다 (`roboflow_uploader.py`를 복사·변형하는 출발점으로 쓰면 됩니다).
 
 ### 무엇이 공통인가
 
@@ -128,7 +139,7 @@ frames/
 | `describe_target()` | 목적지 설명 (비밀값·토큰 제외) |
 | `upload_file(path)` | JPEG 한 장 전송. 실패 시 `UploadError(…, retryable=True/False)` |
 
-재시도, 통계(`UploadStats`), 로컬 파일 이동은 **기본 클래스**가 처리합니다. 참고 구현: `roboflow_uploader.py`.
+재시도, 통계(`UploadStats`), 로컬 파일 이동은 **기본 클래스**가 처리합니다. **동봉·레퍼런스 구현**: `roboflow_uploader.py` (Roboflow 실사용 가능).
 
 ### 설정과 연결
 
@@ -161,8 +172,8 @@ register_uploader("mybackend", build_my_uploader)  # URL: mybackend://…
 | 항목 | 상태 |
 |------|------|
 | 캡처 파이프라인 재사용 | 어댑터만 바꾸면 동일 |
-| Roboflow 기본 동작 | `roboflow://` + `roboflow:` 설정 |
-| 다른 저장소 | 어댑터 + 설정 로딩 + `register_uploader` 필요 |
+| Roboflow (동봉) | `roboflow://` + `roboflow:` 설정만으로 실사용 |
+| 다른 저장소 | 어댑터 + 설정 로딩 + `register_uploader` (Roboflow 구현을 참고) |
 | `config.py` | 새 저장소마다 YAML 필드 추가는 **필수** (자동 플러그인 설정은 없음) |
 
 정리하면, **“설정 + 업로드 방식을 인터페이스대로 구현하고 등록하면”** 이 도구의 수집·업로드 루프를 그대로 쓸 수 있다는 이해가 맞습니다. 다만 **설정 파일 형식**은 각 백엔드마다 `config.py`에 한 번씩 연결해 주어야 합니다.

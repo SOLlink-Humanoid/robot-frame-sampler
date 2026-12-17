@@ -1,4 +1,6 @@
-# Robot camera sampling and label-store upload (backend chosen by label_source.url scheme).
+# Robot camera sampling + upload to a label store (scheme in label_source.url).
+# This example uses the built-in Roboflow adapter — copy as-is if you use Roboflow;
+# other backends: implement an adapter (see README) and point label_source.url at your scheme.
 # Setup: see README.md in the repository root.
 #   cp local/config.example.yaml local/config.yaml
 #   cp local/credentials.example.yaml local/credentials.yaml
