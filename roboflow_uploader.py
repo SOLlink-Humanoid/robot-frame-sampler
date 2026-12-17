@@ -1,17 +1,14 @@
-"""Upload JPEG frames to a Roboflow dataset (one image per HTTP request)."""
+"""Roboflow implementation of :class:`upload_base.FrameUploader`."""
 
 from __future__ import annotations
 
 import logging
-import os
-import time
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
 
 import requests
 
-from config import RoboflowConfig
+from config import Config, RoboflowConfig
+from upload_base import FrameUploader, UploadBehavior, UploadError
 
 log = logging.getLogger(__name__)
 
@@ -19,20 +16,15 @@ ROBOFLOW_UPLOAD_URL = "https://api.roboflow.com/dataset/{project}/upload"
 RETRYABLE_STATUSES = frozenset({408, 425, 429})
 
 
-class RoboflowUploadError(Exception):
-    def __init__(self, message: str, *, retryable: bool) -> None:
-        super().__init__(message)
-        self.retryable = retryable
-
-
-@dataclass
-class UploadStats:
-    uploaded: int = 0
-    rejected: int = 0
-
-
-class RoboflowUploader:
-    def __init__(self, config: RoboflowConfig, *, batch_name: str) -> None:
+class RoboflowUploader(FrameUploader):
+    def __init__(
+        self,
+        config: RoboflowConfig,
+        *,
+        batch_name: str,
+        behavior: UploadBehavior,
+    ) -> None:
+        super().__init__(behavior)
         self._config = config
         self._batch_name = batch_name
         self._session = requests.Session()
@@ -42,6 +34,15 @@ class RoboflowUploader:
     @property
     def batch_name(self) -> str:
         return self._batch_name
+
+    def backend_name(self) -> str:
+        return "roboflow"
+
+    def describe_target(self) -> str:
+        return (
+            f"workspace={self._config.workspace} project={self._config.project} "
+            f"batch={self._batch_name!r} split={self._config.split}"
+        )
 
     def _params(self, path: Path) -> list[tuple[str, str]]:
         params: list[tuple[str, str]] = [
@@ -67,7 +68,7 @@ class RoboflowUploader:
                 allow_redirects=False,
             )
         except requests.RequestException as exc:
-            raise RoboflowUploadError(str(exc), retryable=True) from exc
+            raise UploadError(str(exc), retryable=True) from exc
 
         if 200 <= response.status_code < 300:
             return
@@ -78,50 +79,15 @@ class RoboflowUploader:
             if detail
             else f"HTTP {response.status_code} {response.reason}"
         )
-        raise RoboflowUploadError(
+        raise UploadError(
             message,
             retryable=response.status_code >= 500 or response.status_code in RETRYABLE_STATUSES,
         )
 
-    def upload_with_retries(self, path: Path) -> bool:
-        while True:
-            try:
-                self.upload_file(path)
-            except RoboflowUploadError as exc:
-                if not exc.retryable:
-                    log.error("Roboflow rejected %s: %s", path.name, exc)
-                    return False
-                log.warning(
-                    "Roboflow upload of %s failed, retrying in %.0fs: %s",
-                    path.name,
-                    self._config.retry_delay_sec,
-                    exc,
-                )
-                time.sleep(self._config.retry_delay_sec)
-                continue
-            except OSError as exc:
-                log.error("cannot read %s: %s", path, exc)
-                return False
-            log.info("uploaded %s to Roboflow batch %r", path.name, self._batch_name)
-            return True
 
-    def drain_pending(
-        self,
-        paths: Iterable[Path],
-        *,
-        uploaded_dir: Path,
-        failed_dir: Path,
-        stats: UploadStats,
-    ) -> None:
-        for path in paths:
-            if not path.is_file():
-                continue
-            if self.upload_with_retries(path):
-                stats.uploaded += 1
-                if self._config.keep_local_copy:
-                    os.replace(path, uploaded_dir / path.name)
-                else:
-                    path.unlink()
-            else:
-                stats.rejected += 1
-                os.replace(path, failed_dir / path.name)
+def build_roboflow_uploader(
+    config: Config, session_start: str, behavior: UploadBehavior
+) -> FrameUploader:
+    template = config.roboflow.batch_name_template
+    batch_name = template.replace("{session_start}", session_start)
+    return RoboflowUploader(config.roboflow, batch_name=batch_name, behavior=behavior)

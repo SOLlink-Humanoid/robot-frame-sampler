@@ -1,6 +1,6 @@
 # robot_frame_sampler
 
-로봇(또는 HTTP 카메라)의 **MJPEG / 스냅샷 URL**에서 주기적으로 JPEG를 받아 **Roboflow 프로젝트**에 올리는 도구입니다. 한 번 실행하면 정해진 시간 동안 캡처하고, 같은 run 안의 이미지는 **하나의 Roboflow batch**로 묶입니다.
+로봇(또는 HTTP 카메라)의 **MJPEG / 스냅샷 URL**에서 주기적으로 JPEG를 받아 **라벨링/데이터 저장소**에 올리는 도구입니다. 기본 제공 백엔드는 **Roboflow**이며, `label_source.url`의 **스킴**으로 백엔드를 고릅니다 (`roboflow://…`). 다른 저장소는 동일 인터페이스(`FrameUploader`)만 구현하면 됩니다 → [label_store_backends.md](label_store_backends.md).
 
 Roboflow **프로젝트·API 키** 설정 방식은 [yolo-train-publish](../yolo-train-publish)와 같습니다: `local/config.yaml`에는 `roboflow://…` URL만 두고, 키는 `local/credentials.yaml`에 둡니다.
 
@@ -49,10 +49,11 @@ cp local/credentials.example.yaml local/credentials.yaml
 | `capture` | `interval_sec` | 캡처 간격(초) |
 | | `duration_sec` | **이번 run 전체 수집 시간(초)**. 지나면 프로세스 종료 |
 | | `output_dir` | 상대 경로는 **저장소 루트** 기준 (기본 `./frames`) |
-| `label_source` | `url` | `roboflow://<workspace>/<project>/latest` (또는 버전 번호) |
+| `label_source` | `url` | 백엔드 URI. Roboflow: `roboflow://<workspace>/<project>/latest` |
 | | `auth` | `none` (키는 credentials에만) |
-| `roboflow` | `enabled` | `false`면 로컬에만 저장 |
-| | `batch_name_template` | `{session_start}` = run 시작 시각(UTC). 한 run = 한 batch |
+| `upload` | `enabled` | `false`면 로컬에만 저장 (`upload` 섹션 생략 시 `roboflow.enabled` 호환) |
+| | `keep_local_copy` | 성공 시 `frames/uploaded/`로 이동 |
+| `roboflow` | `batch_name_template` | `{session_start}` = run 시작 시각(UTC). 한 run = 한 batch |
 
 ### `local/credentials.yaml`
 
@@ -74,11 +75,11 @@ label_source:
 
 - `connected to MJPEG stream`
 - `captured frame_….jpg`
-- `uploaded … to Roboflow batch 'robot-capture-…'`
+- `uploaded … to roboflow (workspace=… batch=…)`
 - `capture duration reached (Ns)`
 - `captured N, uploaded M, rejected K, still pending P`
 
-성공한 업로드는 `roboflow.keep_local_copy: true`일 때 `frames/uploaded/`로 옮깁니다. 실패한 파일은 `frames/failed/`입니다.
+성공한 업로드는 `upload.keep_local_copy: true`일 때 `frames/uploaded/`로 옮깁니다. 실패한 파일은 `frames/failed/`입니다.
 
 ## Roboflow batch
 

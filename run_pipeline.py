@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Sample frames from a robot HTTP camera stream and upload to Roboflow.
+"""Sample frames from a robot HTTP camera stream and upload to a label store.
 
 Each ``capture.interval_sec`` one JPEG is taken until ``capture.duration_sec``
-elapses (Ctrl+C or SIGTERM still ends the run early). When Roboflow upload is
-on, every frame is sent to the project named in ``label_source.url``
-(``roboflow://…``) using ``label_source.token`` from ``local/credentials.yaml``.
+elapses (Ctrl+C or SIGTERM still ends the run early). When upload is enabled,
+frames go to the backend implied by ``label_source.url`` (e.g. ``roboflow://…``).
 
 Setup:
     pip install -r requirements.txt
@@ -35,7 +34,8 @@ from config import (
     redact_url,
 )
 from frame_source import sample_frames
-from roboflow_uploader import RoboflowUploader, UploadStats
+from upload_base import UploadStats
+from upload_factory import create_uploader
 
 log = logging.getLogger("pipeline")
 
@@ -73,10 +73,6 @@ def _session_start_label(when: datetime) -> str:
     return when.strftime("%Y%m%dT%H%M%SZ")
 
 
-def _batch_name(template: str, session_start: str) -> str:
-    return template.replace("{session_start}", session_start)
-
-
 def _raise_keyboard_interrupt(signum: int, frame: object) -> None:
     raise KeyboardInterrupt
 
@@ -98,31 +94,26 @@ def run(config: Config) -> None:
     log.info("duration: %gs", config.capture.duration_sec)
     log.info("output:   %s", config.capture.output_dir)
 
-    uploader: RoboflowUploader | None = None
+    uploader = create_uploader(config, session_start=session_start)
     stats = UploadStats()
 
-    if config.roboflow.enabled:
+    if uploader is not None:
         uploaded_dir.mkdir(exist_ok=True)
         failed_dir.mkdir(exist_ok=True)
-        batch_name = _batch_name(config.roboflow.batch_name_template, session_start)
-        uploader = RoboflowUploader(config.roboflow, batch_name=batch_name)
         log.info(
-            "roboflow: %s workspace=%s project=%s batch=%r split=%s",
+            "upload:   %s -> %s",
             config.label_source.url,
-            config.roboflow.workspace,
-            config.roboflow.project,
-            batch_name,
-            config.roboflow.split,
+            uploader.describe_target(),
         )
         backlog = _sorted_pending(pending_dir)
         if backlog:
             log.info(
-                "%d pending frame(s) from an earlier run; uploading to this session batch",
+                "%d pending frame(s) from an earlier run; uploading to this session",
                 len(backlog),
             )
             uploader.drain_pending(backlog, uploaded_dir=uploaded_dir, failed_dir=failed_dir, stats=stats)
     else:
-        log.info("roboflow: disabled, frames stay in %s", pending_dir)
+        log.info("upload:   disabled, frames stay in %s", pending_dir)
 
     log.info("collecting for %.0fs (Ctrl+C to stop early)", config.capture.duration_sec)
 

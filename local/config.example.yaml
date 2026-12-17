@@ -1,4 +1,4 @@
-# Robot camera sampling and Roboflow upload.
+# Robot camera sampling and label-store upload (backend chosen by label_source.url scheme).
 # Setup: see README.md in the repository root.
 #   cp local/config.example.yaml local/config.yaml
 #   cp local/credentials.example.yaml local/credentials.yaml
@@ -19,12 +19,15 @@ label_source:
   url: roboflow://<workspace>/<project>/latest
   auth: none
 
-roboflow:
+# Optional. Omit to use roboflow.enabled / roboflow.keep_local_copy / roboflow.retry_delay_sec.
+upload:
   enabled: true
+  keep_local_copy: true
+  retry_delay_sec: 10
+
+roboflow:
   batch_name_template: "robot-capture-{session_start}"
   split: train
   tags: []
   notes: ""
   timeout_sec: 30
-  retry_delay_sec: 10
-  keep_local_copy: true

@@ -1,8 +1,9 @@
 """Load ``local/config.yaml`` and ``local/credentials.yaml``.
 
-Roboflow project and API key follow yolo-train-publish: ``label_source.url`` is
-``roboflow://<workspace>/<project>/<version|latest>`` and the private key is
-``label_source.token`` in credentials.yaml (never committed).
+``label_source.url`` picks the upload backend by URI scheme (e.g. ``roboflow://…``).
+Credentials for each backend live in ``local/credentials.yaml`` (never committed).
+Roboflow URLs match yolo-train-publish:
+``roboflow://<workspace>/<project>/<version|latest>`` with ``label_source.token``.
 """
 
 from __future__ import annotations
@@ -51,8 +52,16 @@ class LabelSourceConfig:
 
 
 @dataclass(frozen=True)
-class RoboflowConfig:
+class UploadConfig:
+    """Backend-agnostic upload settings."""
+
     enabled: bool
+    keep_local_copy: bool
+    retry_delay_sec: float
+
+
+@dataclass(frozen=True)
+class RoboflowConfig:
     workspace: str
     project: str
     version: str
@@ -61,8 +70,6 @@ class RoboflowConfig:
     tags: tuple[str, ...]
     notes: str
     timeout_sec: float
-    retry_delay_sec: float
-    keep_local_copy: bool
     api_key: str = field(default="", repr=False)
 
 
@@ -71,6 +78,7 @@ class Config:
     source: SourceConfig
     capture: CaptureConfig
     label_source: LabelSourceConfig
+    upload: UploadConfig
     roboflow: RoboflowConfig
 
 
@@ -229,21 +237,58 @@ def _load_label_source(root: _Section) -> LabelSourceConfig:
     return config
 
 
+def _load_upload(root: _Section) -> UploadConfig:
+    section = root.section("upload")
+    if section._get("enabled") is None and "upload" not in root._values:
+        roboflow = root.section("roboflow")
+        enabled = roboflow.flag("enabled", True)
+        keep_local_copy = roboflow.flag("keep_local_copy", True)
+        retry_delay_sec = roboflow.positive_number("retry_delay_sec", 10.0)
+        return UploadConfig(
+            enabled=enabled,
+            keep_local_copy=keep_local_copy,
+            retry_delay_sec=retry_delay_sec,
+        )
+
+    roboflow = root.section("roboflow")
+    enabled = section.flag("enabled", roboflow.flag("enabled", True))
+    keep_local_copy = section.flag(
+        "keep_local_copy", roboflow.flag("keep_local_copy", True)
+    )
+    retry_delay_sec = section.positive_number(
+        "retry_delay_sec", roboflow.positive_number("retry_delay_sec", 10.0)
+    )
+    config = UploadConfig(
+        enabled=enabled,
+        keep_local_copy=keep_local_copy,
+        retry_delay_sec=retry_delay_sec,
+    )
+    section.reject_unknown_keys()
+    return config
+
+
 def _load_roboflow(
-    root: _Section, label_source: LabelSourceConfig, creds: dict
+    root: _Section,
+    label_source: LabelSourceConfig,
+    creds: dict,
+    *,
+    upload_enabled: bool,
 ) -> RoboflowConfig:
+    from urllib.parse import urlsplit
+
     section = root.section("roboflow")
-    enabled = section.flag("enabled", True)
     workspace, project, version = "", "", ""
     api_key = ""
 
-    if enabled:
+    scheme = urlsplit(label_source.url).scheme.lower()
+    if upload_enabled and scheme == "roboflow":
         try:
             workspace, project, version = parse_roboflow_url(label_source.url)
         except ValueError as exc:
             raise ConfigError(
-                f"label_source.url must be roboflow://<workspace>/<project>/<version|latest> "
-                f"when roboflow.enabled is true ({exc})"
+                "label_source.url must be "
+                "roboflow://<workspace>/<project>/<version|latest> "
+                f"({exc})"
             ) from exc
         if label_source.auth not in ("none", ""):
             raise ConfigError(
@@ -257,8 +302,15 @@ def _load_roboflow(
                 "paste your Roboflow Private API Key"
             )
 
+    for legacy_key, reader in (
+        ("enabled", lambda: section.flag("enabled", True)),
+        ("keep_local_copy", lambda: section.flag("keep_local_copy", True)),
+        ("retry_delay_sec", lambda: section.positive_number("retry_delay_sec", 10.0)),
+    ):
+        if section._get(legacy_key) is not None:
+            reader()
+
     config = RoboflowConfig(
-        enabled=enabled,
         workspace=workspace,
         project=project,
         version=version,
@@ -267,8 +319,6 @@ def _load_roboflow(
         tags=section.string_list("tags"),
         notes=section.text("notes", "", allow_empty=True),
         timeout_sec=section.positive_number("timeout_sec", 30.0),
-        retry_delay_sec=section.positive_number("retry_delay_sec", 10.0),
-        keep_local_copy=section.flag("keep_local_copy", True),
         api_key=api_key,
     )
     section.reject_unknown_keys()
@@ -286,11 +336,15 @@ def load_config(
     root = _Section(_read_yaml(config_path, missing_hint=missing_cfg))
     creds = _read_yaml(creds_path, missing_hint=missing_cred)
     label_source = _load_label_source(root)
+    upload = _load_upload(root)
     config = Config(
         source=_load_source(root),
         capture=_load_capture(root, REPO_ROOT),
         label_source=label_source,
-        roboflow=_load_roboflow(root, label_source, creds),
+        upload=upload,
+        roboflow=_load_roboflow(
+            root, label_source, creds, upload_enabled=upload.enabled
+        ),
     )
     root.reject_unknown_keys()
     return config
