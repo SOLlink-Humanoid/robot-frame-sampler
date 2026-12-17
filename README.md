@@ -6,7 +6,7 @@
 
 **Roboflow**는 그 어댑터의 **동봉 구현(레퍼런스이면서 실사용 가능)** 입니다. 인터페이스를 따르는 **예시 코드**이기도 하고, Roboflow를 쓰는 경우 **추가 개발 없이** `local/config.example.yaml`과 같이 설정만 맞추면 그대로 운영할 수 있습니다. 저장소 예시는 README·`roboflow_uploader.py`를 보면 됩니다.
 
-Roboflow 설정(URL·API 키)은 [yolo-train-publish](../yolo-train-publish)와 같습니다: `roboflow://…`는 `config.yaml`, 키는 `local/credentials.yaml`.
+Roboflow 설정(URL·API 키)은 [yolo-train-publish](https://github.com/SOLlink-Humanoid/yolo-train-publish)와 같습니다: `roboflow://…`는 `config.yaml`, 키는 `local/credentials.yaml`.
 
 ## 동작 요약
 
@@ -180,4 +180,4 @@ register_uploader("mybackend", build_my_uploader)  # URL: mybackend://…
 
 ## 다른 도구와 연계
 
-- **yolo-train-publish**: Roboflow/HF에 올라간 데이터셋으로 학습·모델 게시 파이프라인. 수집기와 별도로 두고, 라벨링이 끝난 뒤 학습 파이프라인을 실행하는 흐름을 권장합니다.
+- **[yolo-train-publish](https://github.com/SOLlink-Humanoid/yolo-train-publish)**: Roboflow/HF에 올라간 데이터셋으로 학습·모델 게시 파이프라인. 수집기와 별도로 두고, 라벨링이 끝난 뒤 학습 파이프라인을 실행하는 흐름을 권장합니다.
